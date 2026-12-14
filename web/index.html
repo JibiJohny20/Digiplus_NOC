@@ -7,80 +7,100 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header class="top">
-    <div>
-      <h1>Network shift handover</h1>
-      <p id="window" class="muted">Loading data window…</p>
-    </div>
-    <span id="ref" class="ref"></span>
-  </header>
+  <aside class="side">
+    <div class="brand">Shift handover</div>
+    <nav class="tabs" role="tablist">
+      <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
+      <button role="tab" data-tab="hourly" aria-selected="false">Hourly traffic</button>
+      <button role="tab" data-tab="map" aria-selected="false">Cell map</button>
+      <button role="tab" data-tab="sleep" aria-selected="false">Sleeping cells</button>
+    </nav>
+    <p class="side-note">All times UTC</p>
+  </aside>
 
-  <nav class="tabs" role="tablist">
-    <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
-    <button role="tab" data-tab="map" aria-selected="false">Cell map</button>
-    <button role="tab" data-tab="sleep" aria-selected="false">Sleeping cells</button>
-  </nav>
+  <div class="content">
+    <header class="top">
+      <div>
+        <h1>Network shift handover</h1>
+        <p id="window" class="muted">Loading data window…</p>
+      </div>
+      <span id="ref" class="ref"></span>
+    </header>
 
-  <main>
-    <div id="panel-overview" class="panel">
-      <section id="stats" class="stats">Loading summary…</section>
+    <main>
+      <div id="panel-overview" class="panel">
+        <section id="stats" class="stats">Loading summary…</section>
 
-      <section class="card">
-        <h2>Needs attention</h2>
-        <div id="attention" class="scroll short">Loading…</div>
-      </section>
+        <div class="grid">
+          <section class="card dark c4">
+            <h2>Flagged mix</h2>
+            <canvas id="mix" class="chart"></canvas>
+            <div id="mix-key" class="key"></div>
+          </section>
 
-      <section class="card">
-        <h2>Data quality</h2>
-        <div id="quality" class="quality">Loading…</div>
-      </section>
+          <section class="card dark c8">
+            <h2>Unplanned downtime by site</h2>
+            <div id="bars-box"><canvas id="bars" class="chart"></canvas></div>
+          </section>
 
-      <section class="card">
-        <h2>Hourly network traffic</h2>
-        <div class="key"><span><i class="line d1"></i>Day 1</span><span><i class="line d2"></i>Day 2</span></div>
-        <div id="hourly"><canvas id="hourly-chart" class="chart"></canvas></div>
-      </section>
+          <section class="card c12">
+            <h2>Needs attention</h2>
+            <div id="attention" class="scroll short">Loading…</div>
+          </section>
 
-      <section class="card">
-        <div class="head">
-          <h2>Incidents</h2>
-          <div class="seg" id="incident-filter">
-            <button data-f="all" aria-pressed="true">All</button>
-            <button data-f="unplanned" aria-pressed="false">Unplanned</button>
-            <button data-f="planned" aria-pressed="false">Planned</button>
+          <section class="card c12">
+            <div class="head">
+              <h2>Incidents</h2>
+              <div class="seg" id="incident-filter">
+                <button data-f="all" aria-pressed="true">All</button>
+                <button data-f="unplanned" aria-pressed="false">Unplanned</button>
+                <button data-f="planned" aria-pressed="false">Planned</button>
+              </div>
+            </div>
+            <div id="incidents" class="scroll">Loading incidents…</div>
+          </section>
+        </div>
+      </div>
+
+      <div id="panel-hourly" class="panel" hidden>
+        <section id="forecast" class="stats three"></section>
+        <section class="card dark">
+          <div class="head"><h2>Hourly network traffic</h2>
+            <div class="key"><span><i class="line d1"></i>Day 1</span><span><i class="line d2"></i>Day 2</span><span><i class="line d3"></i>Next day forecast</span></div>
           </div>
-        </div>
-        <div id="incidents" class="scroll">Loading incidents…</div>
-      </section>
-    </div>
+          <div id="hourly"><canvas id="hourly-chart" class="chart"></canvas></div>
+          <p class="muted">Forecast = average of day 1 and day 2 for each hour. With two days of history, treat it as a rough estimate.</p>
+        </section>
+      </div>
 
-    <div id="panel-map" class="panel" hidden>
-      <section class="card">
-        <h2>Cell map</h2>
-        <div class="bar">
-          <label>Vendor <select id="vendor"><option value="">All</option></select></label>
-          <label>Site <select id="site"><option value="">All</option></select></label>
-          <label><input type="checkbox" id="all"> <span id="all-text">Show all cells</span></label>
-          <span id="count" class="muted"></span>
-        </div>
-        <div class="key">
-          <span><i class="ok"></i>OK</span><span><i class="down"></i>Down, not planned</span>
-          <span><i class="planned"></i>Planned down</span><span><i class="missing"></i>Missing</span>
-          <span><i class="sleep"></i>Sleeping suspect</span>
-        </div>
-        <p id="map-status">Loading heatmap…</p>
-        <div id="map" class="map" hidden>
-          <canvas id="axis"></canvas>
-          <canvas id="grid"></canvas>
-        </div>
-        <div id="tip" hidden></div>
-      </section>
-    </div>
+      <div id="panel-map" class="panel" hidden>
+        <section class="card dark">
+          <h2>Cell map</h2>
+          <div class="bar">
+            <label>Vendor <select id="vendor"><option value="">All</option></select></label>
+            <label>Site <select id="site"><option value="">All</option></select></label>
+            <label><input type="checkbox" id="all"> <span id="all-text">Show all cells</span></label>
+            <span id="count" class="muted"></span>
+          </div>
+          <div class="key">
+            <span><i class="ok"></i>OK</span><span><i class="down"></i>Down, not planned</span>
+            <span><i class="planned"></i>Planned down</span><span><i class="missing"></i>Missing</span>
+            <span><i class="sleep"></i>Sleeping suspect</span>
+          </div>
+          <p id="map-status">Loading heatmap…</p>
+          <div id="map" class="map" hidden>
+            <canvas id="axis"></canvas>
+            <canvas id="grid"></canvas>
+          </div>
+          <div id="tip" hidden></div>
+        </section>
+      </div>
 
-    <div id="panel-sleep" class="panel" hidden>
-      <section id="suspects" class="cards">Loading suspects…</section>
-    </div>
-  </main>
+      <div id="panel-sleep" class="panel" hidden>
+        <section id="suspects" class="cards">Loading suspects…</section>
+      </div>
+    </main>
+  </div>
   <script src="app.js"></script>
 </body>
 </html>

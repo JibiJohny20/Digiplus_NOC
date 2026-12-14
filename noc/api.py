@@ -120,5 +120,20 @@ def cell_series(cell_id: str):
         for ts, vol, prb, avail in rows]})
 
 
+@app.get("/api/analytics")
+def analytics():
+    rows = query("""SELECT substr(ts, 1, 10), CAST(substr(ts, 12, 2) AS INTEGER),
+                    SUM(vol_bytes) FROM traffic GROUP BY 1, 2""")
+    # An hour whose rows are all NULL sums to NULL: leave it out so it stays a gap.
+    values = {(day, hour): vol / BYTES_PER_GB for day, hour, vol in rows if vol is not None}
+    days = sorted({day for day, _, _ in rows})[:2]
+    days += [None] * (2 - len(days))             # always return day1 and day2, even with one day of data
+    hourly = {f"day{n}": [values.get((day, h)) for h in range(24)]
+              for n, day in enumerate(days, start=1)}
+    # Empty-string PRB means "missing"; AVG would count it as 0 and pull the mean down.
+    mean_prb = query("SELECT AVG(CAST(prb AS REAL)) FROM traffic WHERE prb IS NOT NULL AND prb <> ''")[0][0]
+    return reply({"hourly": hourly, "mean_prb": mean_prb})
+
+
 # Mounted last, so the /api routes win.
 app.mount("/", StaticFiles(directory=ROOT / "web", html=True), name="web")
