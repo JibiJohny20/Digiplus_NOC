@@ -12,9 +12,9 @@ from noc import config, db, incidents
 from noc.worker import run_worker
 
 
-def number(text):
+def number(text, scale=1):
     text = text.strip()
-    return float(text) if text else None
+    return float(text) * scale if text else None
 
 
 def run(data_dir, workers, db_path):
@@ -72,13 +72,15 @@ def run(data_dir, workers, db_path):
             rows_read += 1
             cell = line[c]
             if cell not in route:
+                vendor = vendors.get(cell, "")
                 route[cell] = (zlib.crc32(config.site_of(cell).encode()) % workers,
-                               config.VENDOR_SHIFT_SEC.get(vendors.get(cell, ""), 0))
-            i, shift = route[cell]
+                               config.VENDOR_SHIFT_SEC.get(vendor, 0),
+                               config.PRB_SCALE.get(vendor, 1))
+            i, shift, scale = route[cell]
             counter = line[b].strip()
             batches[i].append((cell, config.parse_ts(line[t]) + shift, int(line[s]),
                                int(counter) if counter else None,
-                               number(line[a]), number(line[p])))
+                               number(line[a]), number(line[p], scale)))
             if len(batches[i]) >= config.BATCH_ROWS:
                 send(i, batches[i])
                 batches[i] = []

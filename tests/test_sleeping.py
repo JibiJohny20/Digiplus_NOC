@@ -22,8 +22,10 @@ def test_one_hour_is_flagged_but_55_minutes_is_not():
     assert runs(series(range(11))) == []
 
 
-def test_missing_row_breaks_the_run():
+def test_one_missing_row_is_bridged_but_two_are_not():
     data = series(range(18))
+    del data[NOON + 8 * 300]
+    assert len(runs(data)) == 1
     del data[NOON + 9 * 300]
     assert runs(data) == []
 

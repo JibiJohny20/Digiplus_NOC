@@ -10,6 +10,7 @@ from pathlib import Path
 from statistics import mean, median, quantiles
 
 from noc.config import (
+    MAX_MISSING_SLOTS,
     BASELINE_FLOOR_BYTES, BASELINE_WINDOW_SLOTS, BYTES_PER_GB, CELLS_FILE,
     DECOMMISSIONED_COLUMN, INTERVAL_SEC, MAINT_END, MAINT_SITE, MAINT_START,
     MAINTENANCE_FILE, MAINTENANCE_TZ_HOURS, MIN_BASELINE_SLOTS, MIN_RUN_SLOTS,
@@ -85,22 +86,22 @@ def day2_slots(sites, rows, windows):
         for ts in sorted(series):
             planned = any(ts < end and ts + INTERVAL_SEC > start
                           for start, end in windows.get(sites[cell], []))
-            if ts // DAY_SEC != day1 + 1 or planned or not is_up(series[ts]):
+            if ts // DAY_SEC != day1 + 1:
                 continue
-            expected = baseline(series, ts)
-            if expected is not None:
-                slots[cell].append((ts, series[ts][0], expected))
+            # expected=None means "do not judge": it still ends a run.
+            expected = None if planned or not is_up(series[ts]) else baseline(series, ts)
+            slots[cell].append((ts, series[ts][0], expected))
     return slots
 
 
 def find_runs(slots, ratio=SLEEP_RATIO, min_slots=MIN_RUN_SLOTS, floor=BASELINE_FLOOR_BYTES):
-    """List of (cell, run). Any gap (missing, down, maintenance) ends a run."""
+    """List of (cell, run). Down or maintenance ends a run; a short missing gap does not."""
     found = []
     for cell, points in slots.items():
         run = []
         for ts, observed, expected in points:
-            suspicious = expected > floor and observed < ratio * expected
-            if run and (not suspicious or ts - run[-1][0] != INTERVAL_SEC):
+            suspicious = expected is not None and expected > floor and observed < ratio * expected
+            if run and (not suspicious or ts - run[-1][0] > (MAX_MISSING_SLOTS + 1) * INTERVAL_SEC):
                 if len(run) >= min_slots:
                     found.append((cell, run))
                 run = []
@@ -179,7 +180,7 @@ def overlaps(a, b):
 
 def report(slots):
     """Print what you need to defend the thresholds."""
-    all_baselines = [e for points in slots.values() for _, _, e in points]
+    all_baselines = [e for points in slots.values() for _, _, e in points if e is not None]
     if len(all_baselines) > 1:
         deciles = quantiles(all_baselines, n=10)
         print("Baseline MB per slot, 10th..90th percentile:", [round(d / 1e6) for d in deciles])

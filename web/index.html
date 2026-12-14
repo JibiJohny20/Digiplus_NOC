@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Shift handover</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <h1>Network shift handover</h1>
+  <p>All times are UTC.</p>
+  <section id="stats" class="stats">Loading summary…</section>
+
+  <section class="card">
+    <h2>Incidents</h2>
+    <div id="incidents" class="scroll">Loading incidents…</div>
+  </section>
+
+  <section class="card" id="map-card">
+    <h2>Cell heatmap</h2>
+    <div class="bar">
+      <label>Vendor <select id="vendor"><option value="">All</option></select></label>
+      <label>Site <select id="site"><option value="">All</option></select></label>
+      <label><input type="checkbox" id="problems"> Only down or sleeping</label>
+    </div>
+    <div class="legend">
+      <span><i class="ok"></i>OK</span><span><i class="down"></i>Down, not planned</span>
+      <span><i class="planned"></i>Planned down</span><span><i class="missing"></i>Missing</span>
+      <span><i class="sleep"></i>Sleeping suspect</span>
+    </div>
+    <p id="map-status">Loading heatmap…</p>
+    <div id="map" class="map" hidden>
+      <div class="corner">Cell</div>
+      <canvas id="axis"></canvas>
+      <canvas id="labels"></canvas>
+      <canvas id="grid"></canvas>
+    </div>
+    <div id="tip" hidden></div>
+  </section>
+
+  <h2>Sleeping suspects</h2>
+  <section id="suspects">Loading suspects…</section>
+  <script src="app.js"></script>
+</body>
+</html>

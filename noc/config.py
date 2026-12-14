@@ -79,3 +79,10 @@ SENSITIVITY_RATIOS = [0.02, 0.05, 0.10]
 SENSITIVITY_SLOTS = [6, 12, 24]
 MAINT_SITE, MAINT_START, MAINT_END = "site_id", "start_ist", "end_ist"
 SITE_COLUMN, DECOMMISSIONED_COLUMN = "site_id", "decommissioned_at"
+MAX_MISSING_SLOTS = 1          # a sleeping run may bridge this many missing rows
+
+# P4 API
+HANDOVER_REF = "NOC-2135"
+
+# Data finding: CHARLIE reports PRB as a fraction 0-1, everyone else 0-100
+PRB_SCALE = {"CHARLIE": 100}
