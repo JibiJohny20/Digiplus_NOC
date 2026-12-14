@@ -1,11 +1,17 @@
 const COLORS = { "0": "#d5ecd4", "1": "#d64545", "P": "#3b73c4", "2": "#b8bcc2", "3": "#e5a00d" };
 const NAMES = { "0": "OK", "1": "Down, not planned", "P": "Planned down", "2": "Missing", "3": "Sleeping suspect" };
-const W = 2, H = 10;          // heatmap pixels per interval and per cell
-let map = null, shown = [], selected = null;
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const LW = 112, RH = 14, GAP = 8;   // label column width, row height, gap between sites (pixels)
+let map = null, shown = [], rowY = [], selected = null;
+let incidents = [], suspects = [], filter = "all", tab = "overview";
+const drawers = { overview: [], map: [], sleep: [] };   // functions that paint canvases for each tab
 
 const $ = id => document.getElementById(id);
-const when = ts => ts.slice(5, 16).replace("T", " ");
+const fmt = ts => `${+ts.slice(8, 10)} ${MONTHS[+ts.slice(5, 7) - 1]} ${ts.slice(11, 16)}`;
+const hourOf = ts => +ts.slice(11, 13) + +ts.slice(14, 16) / 60;
 const siteOf = cell => cell.slice(0, cell.lastIndexOf("-"));
+const minutes = i => (Date.parse(i.end) - Date.parse(i.start)) / 60000;
+const gb = v => v.toFixed(v >= 10 ? 0 : v >= 1 ? 1 : 2);
 
 // Data only ever enters the page as textContent, so nothing needs HTML escaping.
 function el(tag, text = "", className = "") {
@@ -25,27 +31,140 @@ function fail(id, error) {
   $(id).replaceChildren(el("p", `Could not load: ${error.message}. Check the server, then reload.`, "error"));
 }
 
-async function loadStats() {
-  const s = await getJSON("/api/summary");
-  const cards = [["Total GB", s.total_gb], ["Unplanned incidents", s.unplanned],
-                 ["Planned incidents", s.planned], ["Sleeping suspects", s.suspects]];
-  $("stats").replaceChildren(...cards.map(([name, value]) => {
-    const card = el("div", name);
-    card.prepend(el("b", value.toLocaleString("en")));
+// Tabs: show one panel, then paint its canvases (hidden canvases have no width).
+function show(name) {
+  tab = name;
+  for (const b of document.querySelectorAll("[data-tab]")) b.setAttribute("aria-selected", b.dataset.tab === name);
+  for (const p of ["overview", "map", "sleep"]) $("panel-" + p).hidden = p !== name;
+  drawers[name].forEach(f => f());
+}
+function register(name, f) { drawers[name].push(f); if (tab === name) f(); }
+document.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => show(b.dataset.tab));
+addEventListener("resize", () => drawers[tab].forEach(f => f()));
+
+// Make a canvas sharp: backing store is scaled by devicePixelRatio, drawing stays in CSS pixels.
+function fit(canvas, h) {
+  const d = devicePixelRatio || 1, w = canvas.clientWidth;
+  canvas.width = w * d;
+  canvas.height = h * d;
+  canvas.style.height = h + "px";
+  const g = canvas.getContext("2d");
+  g.scale(d, d);
+  return [g, w];
+}
+
+// Shared line chart. lines: [{pts: [{x, y} or null for a gap], color, dash}], o: {xmax, shade, xtitle, ytitle}
+function lineChart(canvas, lines, o) {
+  const h = 220, L = 52, R = 12, T = 12, B = 44;
+  const [g, w] = fit(canvas, h);
+  const max = Math.max(0.001, ...lines.flatMap(l => l.pts.filter(Boolean).map(p => p.y)));
+  const X = x => L + x / o.xmax * (w - L - R), Y = y => T + (h - T - B) * (1 - y / max);
+  g.font = "11px system-ui";
+  g.fillStyle = "#fbebc4";
+  for (const [a, b] of o.shade || []) g.fillRect(X(a), T, X(b) - X(a), h - T - B);
+  g.fillStyle = "#5f6b76";
+  g.strokeStyle = "#dde2e6";
+  g.textAlign = "right";
+  for (const f of [0, 0.5, 1]) {
+    g.beginPath(); g.moveTo(L, Y(max * f)); g.lineTo(w - R, Y(max * f)); g.stroke();
+    g.fillText(gb(max * f), L - 8, Y(max * f) + 4);
+  }
+  g.textAlign = "center";
+  for (let x = 0; x <= o.xmax; x += 4) g.fillText(String(x).padStart(2, "0"), X(x), h - B + 16);
+  g.fillText(o.xtitle, L + (w - L - R) / 2, h - 8);
+  g.save();
+  g.translate(12, T + (h - T - B) / 2);
+  g.rotate(-Math.PI / 2);
+  g.fillText(o.ytitle, 0, 0);
+  g.restore();
+  g.lineWidth = 2;
+  for (const line of lines) {
+    g.strokeStyle = line.color;
+    g.setLineDash(line.dash ? [6, 4] : []);
+    g.beginPath();
+    let pen = false;                       // false = next point starts a new segment
+    for (const p of line.pts) {
+      if (!p) { pen = false; continue; }
+      pen ? g.lineTo(X(p.x), Y(p.y)) : g.moveTo(X(p.x), Y(p.y));
+      pen = true;
+    }
+    g.stroke();
+  }
+  g.setLineDash([]);
+}
+
+// Overview: summary cards (problems first)
+function showStats(s, meanPrb) {
+  const cards = [["Unplanned incidents", s.unplanned, "down"], ["Sleeping suspects", s.suspects, "sleep"],
+                 ["Planned incidents", s.planned, "planned"], ["Total GB", s.total_gb, ""],
+                 ["Mean PRB", meanPrb, ""]];
+  $("stats").replaceChildren(...cards.map(([name, value, kind]) => {
+    const card = el("div", name, "stat " + kind);
+    const text = typeof value === "number" ? value.toLocaleString("en", { maximumFractionDigits: 1 }) : "n/a";
+    card.prepend(el("b", text));
     return card;
+  }));
+  if (s.handover_ref) $("ref").textContent = `Handover ${s.handover_ref}`;
+}
+
+function showQuality(a) {
+  const q = a.quality;
+  const rows = [["Rows read", q.rows_read], ["Duplicates removed", q.duplicates_removed],
+                ["Late rows dropped", q.late_rows_dropped], ["Missing cell-intervals", q.missing_cell_intervals]];
+  $("quality").replaceChildren(...rows.map(([name, v]) => {
+    const box = el("div", name, "muted");
+    box.prepend(el("b", v.toLocaleString("en")));
+    return box;
   }));
 }
 
-function showIncidents(items) {
-  if (!items.length) return $("incidents").replaceChildren(el("p", "No incidents in this data."));
-  const minutes = i => (Date.parse(i.end) - Date.parse(i.start)) / 60000;
+function showHourly(a) {
+  const day = (values, i) => values.map((y, x) => y == null ? null : { x, y });
+  register("overview", () => lineChart($("hourly-chart"), [
+    { pts: day(a.hourly.day1), color: "#8a939b", dash: true },
+    { pts: day(a.hourly.day2), color: "#0f6e6e" }],
+    { xmax: 23, xtitle: "Hour of day (UTC)", ytitle: "GB per hour" }));
+}
+
+async function loadOverview() {
+  const [s, a] = await Promise.all([getJSON("/api/summary"),
+    getJSON("/api/analytics").catch(e => { fail("quality", e); fail("hourly", e); return null; })]);
+  showStats(s, s.mean_prb ?? a?.mean_prb);
+  if (a) { showQuality(a); showHourly(a); }
+}
+
+function showAttention() {
+  const rows = incidents.filter(i => !i.planned).sort((a, b) => minutes(b) - minutes(a)).map(i => {
+    const row = el("div", "", "item");
+    row.append(el("span", "Unplanned", "badge down"), el("b", i.site_id),
+      el("span", `${i.cells.join(", ")}, ${fmt(i.start)} to ${fmt(i.end)}, ${minutes(i)} min`));
+    row.onclick = () => jump(i.cells[0], i.start);
+    return row;
+  });
+  for (const s of suspects) {
+    const row = el("div", "", "item");
+    row.append(el("span", "Sleeping", "badge sleep"), el("b", s.cell_id),
+      el("span", `${fmt(s.start)} to ${fmt(s.end)}, ${s.reason}`));
+    row.onclick = () => jump(s.cell_id, s.start);
+    rows.push(row);
+  }
+  for (const r of rows) { r.tabIndex = 0; r.onkeydown = e => { if (e.key === "Enter") r.onclick(); }; }
+  $("attention").replaceChildren(...(rows.length ? rows : [el("p", "Nothing needs attention.")]));
+}
+
+function showIncidents() {
+  const items = incidents.filter(i => filter === "all" || (filter === "planned") === !!i.planned);
+  if (!items.length) return $("incidents").replaceChildren(el("p", "No incidents match this filter."));
   items.sort((a, b) => a.planned - b.planned || minutes(b) - minutes(a));
   const table = el("table"), head = table.createTHead().insertRow(), body = table.createTBody();
-  ["Site", "Cells", "Start", "End", "Minutes", "Type"].forEach(t => head.append(el("th", t)));
+  ["Site", "Cells", "Start", "End", "Minutes", "Type"].forEach(t =>
+    head.append(el("th", t, t === "Minutes" ? "num" : "")));
   for (const i of items) {
     const row = body.insertRow();
-    [i.site_id, i.cells.join(", "), when(i.start), when(i.end), minutes(i), i.planned ? "Planned" : "Unplanned"]
-      .forEach(v => row.append(el("td", v)));
+    row.append(el("td", i.site_id), el("td", i.cells.join(", ")), el("td", fmt(i.start)), el("td", fmt(i.end)),
+      el("td", minutes(i), "num"));
+    const type = row.insertCell();
+    type.append(i.planned ? el("span", "Planned", "badge planned") : el("span", "Unplanned", "badge down"));
     row.tabIndex = 0;
     row.onclick = () => jump(i.cells[0], i.start);
     row.onkeydown = e => { if (e.key === "Enter") row.onclick(); };
@@ -53,12 +172,20 @@ function showIncidents(items) {
   $("incidents").replaceChildren(table);
 }
 
-async function loadMap(incidents) {
+document.querySelectorAll("#incident-filter button").forEach(b => b.onclick = () => {
+  filter = b.dataset.f;
+  document.querySelectorAll("#incident-filter button").forEach(x => x.setAttribute("aria-pressed", x === b));
+  showIncidents();
+});
+
+// Cell map
+async function loadMap() {
   map = await getJSON("/api/heatmap");
   if (!map.cells.length || !map.intervals.length) {
     $("map-status").textContent = "No heatmap data. Run the pipeline, then reload.";
     return;
   }
+  $("window").textContent = `Data window ${fmt(map.intervals[0])} to ${fmt(map.intervals.at(-1))}, all times UTC`;
   // Recolour down slots that belong to a planned incident.
   for (const i of incidents.filter(x => x.planned)) {
     for (const cell of i.cells) {
@@ -70,52 +197,55 @@ async function loadMap(incidents) {
   }
   for (const v of [...new Set(map.vendors)].sort()) $("vendor").add(new Option(v));
   for (const s of [...new Set(map.cells.map(siteOf))]) $("site").add(new Option(s));
-  $("vendor").onchange = $("site").onchange = $("problems").onchange = draw;
+  $("all-text").textContent = `Show all ${map.cells.length} cells`;
+  $("vendor").onchange = $("site").onchange = $("all").onchange = draw;
   $("map-status").textContent = "";
   $("map").hidden = false;
-  draw();
+  register("map", draw);
 }
 
 function draw() {
-  const vendor = $("vendor").value, site = $("site").value, problems = $("problems").checked;
+  if (!map || tab !== "map") return;
+  const vendor = $("vendor").value, site = $("site").value, all = $("all").checked;
   shown = map.cells.map((_, i) => i).filter(i =>
     (!vendor || map.vendors[i] === vendor) && (!site || siteOf(map.cells[i]) === site) &&
-    (!problems || /[13P]/.test(map.states[i])));
+    (all || /[13P]/.test(map.states[i])));
+  $("count").textContent = `${shown.length} of ${map.cells.length} cells`;
   $("map-status").textContent = shown.length ? "" : "No cells match these filters.";
-  const grid = $("grid"), labels = $("labels"), axis = $("axis");
-  grid.width = axis.width = map.intervals.length * W;
-  grid.height = labels.height = shown.length * H;
-  labels.width = 96;
-  axis.height = 24;
-  const g = grid.getContext("2d"), l = labels.getContext("2d"), a = axis.getContext("2d");
-  l.font = "10px system-ui";
-  shown.forEach((index, y) => {
-    const states = map.states[index], cell = map.cells[index];
-    for (let x = 0; x < states.length; x++) {
-      g.fillStyle = COLORS[states[x]];
-      g.fillRect(x * W, y * H, W, H - 1);
-    }
-    l.fillStyle = "#1d262d";
-    l.fillText(cell, 8, y * H + 8);
-    if (y && siteOf(cell) !== siteOf(map.cells[shown[y - 1]])) {
-      g.fillStyle = l.fillStyle = "#6b7580";
-      g.fillRect(0, y * H - 1, grid.width, 1);
-      l.fillRect(0, y * H - 1, 96, 1);
-    }
-    if (cell === selected) {
-      g.strokeStyle = "#1d262d";
-      g.lineWidth = 2;
-      g.strokeRect(1, y * H, grid.width - 2, H);
-      l.fillStyle = "#0f6e6e";
-      l.fillRect(0, y * H, 4, H);
-    }
+  // y position of each row; a gap is added whenever the site changes
+  rowY = [];
+  let y = 0;
+  shown.forEach((index, r) => {
+    if (r && siteOf(map.cells[index]) !== siteOf(map.cells[shown[r - 1]])) y += GAP;
+    rowY.push(y);
+    y += RH;
   });
-  a.font = "11px system-ui";
-  map.intervals.forEach((ts, x) => {
-    if (ts.slice(14, 16) === "00" && Number(ts.slice(11, 13)) % 3 === 0) {
-      a.fillRect(x * W, 16, 1, 8);
-      a.fillText(ts.slice(11, 13) === "00" ? ts.slice(5, 10) : ts.slice(11, 16), x * W + 2, 12);
+  const n = map.intervals.length, [g, w] = fit($("grid"), y), [a] = fit($("axis"), 28);
+  const cw = (w - LW) / n;                    // all intervals fit the card width
+  g.font = "11px system-ui";
+  shown.forEach((index, r) => {
+    const states = map.states[index], cell = map.cells[index];
+    for (let x = 0; x < n; x++) {
+      g.fillStyle = COLORS[states[x]];
+      g.fillRect(LW + x * cw, rowY[r], cw + 0.5, RH - 2);
     }
+    g.fillStyle = cell === selected ? "#0f6e6e" : "#1d262d";
+    g.font = cell === selected ? "bold 11px system-ui" : "11px system-ui";
+    g.fillText(cell, 8, rowY[r] + 10);
+  });
+  // time axis: a label every 6 hours (12 on narrow screens); midnight shows the date and a boundary line
+  const step = w < 500 ? 12 : 6;
+  a.font = "11px system-ui";
+  a.fillStyle = "#5f6b76";
+  a.fillText("Cell", 8, 18);
+  map.intervals.forEach((ts, x) => {
+    if (ts.slice(14, 16) !== "00" || Number(ts.slice(11, 13)) % step) return;
+    const midnight = ts.slice(11, 16) === "00:00", px = LW + x * cw;
+    a.textAlign = x === 0 ? "left" : "center";
+    a.fillStyle = midnight ? "#1d262d" : "#5f6b76";
+    a.fillText(midnight ? fmt(ts).slice(0, -6) : ts.slice(11, 16), px, 16);
+    a.fillRect(px, 20, 1, 8);
+    if (midnight && x) { g.fillStyle = "#1d262d"; g.fillRect(px, 0, 1, y); }
   });
 }
 
@@ -123,71 +253,65 @@ function jump(cell, start) {
   if (!map || !map.cells.includes(cell)) return;
   selected = cell;
   $("vendor").value = $("site").value = "";
-  $("problems").checked = false;
-  draw();
-  $("map").scrollTop = shown.indexOf(map.cells.indexOf(cell)) * H - 200;
-  $("map").scrollLeft = map.intervals.findIndex(t => t >= start) * W - 200;
-  $("map-card").scrollIntoView({ behavior: "smooth" });
+  $("all").checked = false;
+  show("map");
+  if (!shown.includes(map.cells.indexOf(cell))) { $("all").checked = true; draw(); }
+  $("map").scrollTop = rowY[shown.indexOf(map.cells.indexOf(cell))] - 100;
 }
 
 $("grid").onmousemove = e => {
-  const x = Math.floor(e.offsetX / W), index = shown[Math.floor(e.offsetY / H)];
-  if (index === undefined || !map.intervals[x]) return;
-  $("tip").textContent = `${map.cells[index]}, ${when(map.intervals[x])}, ${NAMES[map.states[index][x]]}`;
-  $("tip").style.left = `${Math.min(e.clientX + 16, innerWidth - 280)}px`;
+  const cw = ($("grid").clientWidth - LW) / map.intervals.length, x = Math.floor((e.offsetX - LW) / cw);
+  const r = rowY.findLastIndex(top => top <= e.offsetY), index = shown[r];
+  if (index === undefined || x < 0 || !map.intervals[x] || e.offsetY > rowY[r] + RH) return $("tip").hidden = true;
+  $("tip").textContent = `${map.cells[index]}, ${fmt(map.intervals[x])}, ${NAMES[map.states[index][x]]}`;
+  $("tip").style.left = `${Math.max(8, Math.min(e.clientX + 16, innerWidth - 300))}px`;
   $("tip").style.top = `${e.clientY + 16}px`;
   $("tip").hidden = false;
 };
 $("grid").onmouseleave = () => { $("tip").hidden = true; };
 
-function chart(canvas, series, s) {
-  canvas.width = canvas.clientWidth;
-  canvas.height = 160;
-  const c = canvas.getContext("2d");
-  const first = Date.parse(series[0].ts), span = Date.parse(series.at(-1).ts) - first || 1;
-  const x = ts => (Date.parse(ts) - first) / span * canvas.width;
-  const max = Math.max(1, ...series.map(p => p.vol_bytes));
-  c.fillStyle = "#fbebc4";
-  c.fillRect(x(s.start), 16, x(s.end) - x(s.start), 128);
-  c.strokeStyle = "#0f6e6e";
-  c.beginPath();
-  let previous = 0;
+// Sleeping cells: day 1 (grey dashed) and day 2 (solid) on one 24-hour axis
+function suspectChart(canvas, series, s) {
+  const d1 = series[0].ts.slice(0, 10), days = [[], []], last = [0, 0];
   for (const p of series) {
-    const t = Date.parse(p.ts), y = 144 - p.vol_bytes / max * 128;
-    if (t - previous > 300000) c.moveTo(x(p.ts), y);   // break the line over missing rows
-    else c.lineTo(x(p.ts), y);
-    previous = t;
+    const day = p.ts.slice(0, 10) === d1 ? 0 : 1, t = Date.parse(p.ts);
+    if (t - last[day] > 450000) days[day].push(null);          // break the line over missing rows
+    last[day] = t;
+    days[day].push(p.vol_bytes == null ? null : { x: hourOf(p.ts), y: p.vol_bytes / 1e9 });
   }
-  c.stroke();
-  c.fillStyle = "#1d262d";
-  c.fillText(`Peak ${(max / 1e9).toFixed(2)} GB per 5 min`, 4, 12);
-  c.fillText(when(series[0].ts), 4, 156);
-  c.textAlign = "right";
-  c.fillText(when(series.at(-1).ts), canvas.width - 4, 156);
+  const a = hourOf(s.start), b = hourOf(s.end);
+  lineChart(canvas, [{ pts: days[0], color: "#8a939b", dash: true }, { pts: days[1], color: "#0f6e6e" }],
+    { xmax: 24, shade: b > a ? [[a, b]] : [[a, 24], [0, b]], xtitle: "Hour of day (UTC)", ytitle: "GB per 5 min" });
 }
 
 async function loadSuspects() {
-  const { items } = await getJSON("/api/suspects");
-  if (!items.length) return $("suspects").replaceChildren(el("p", "No sleeping suspects found."));
+  const data = await getJSON("/api/suspects");
+  suspects = data.items;
+  showAttention();
+  if (!suspects.length) return $("suspects").replaceChildren(el("p", "No sleeping suspects found."));
   $("suspects").replaceChildren();
-  for (const s of items) {
-    const card = el("article", "", "card"), button = el("button", "Show in heatmap");
-    const canvas = el("canvas", "", "chart");
+  for (const s of suspects) {
+    const card = el("article", "", "card"), canvas = el("canvas", "", "chart"), button = el("button", "Show in cell map");
+    const drop = s.expected_gb ? Math.round((1 - s.observed_gb / s.expected_gb) * 100) : 0;
+    const hours = (Date.parse(s.end) - Date.parse(s.start)) / 3600000;
+    const fact = (name, value) => { const f = el("div", name, "muted"); f.prepend(el("b", value)); return f; };
+    const facts = el("div", "", "facts");
+    facts.append(fact("Expected GB", s.expected_gb.toFixed(2)), fact("Observed GB", s.observed_gb.toFixed(2)),
+      fact("Drop", `${drop}%`));
     button.onclick = () => jump(s.cell_id, s.start);
-    card.append(el("h2", `${s.cell_id}, ${when(s.start)} to ${when(s.end)}`), el("p", s.reason),
-      el("p", `Expected ${s.expected_gb.toFixed(2)} GB, observed ${s.observed_gb.toFixed(2)} GB. Shaded area = suspect hours.`),
-      canvas, button);
+    card.append(el("p", s.cell_id, "cell-id"), el("p", `${fmt(s.start)} to ${fmt(s.end)}, ${hours} h`, "muted"),
+      facts, el("p", s.reason), el("p", "Day 1 dashed grey, day 2 solid, shaded = suspect hours.", "muted"), canvas, button);
     $("suspects").append(card);
     getJSON(`/api/cells/${encodeURIComponent(s.cell_id)}`)
-      .then(d => chart(canvas, d.series, s))
+      .then(d => register("sleep", () => suspectChart(canvas, d.series, s)))
       .catch(e => canvas.replaceWith(el("p", `Chart unavailable: ${e.message}`, "error")));
   }
 }
 
-loadStats().catch(e => fail("stats", e));
-loadSuspects().catch(e => fail("suspects", e));
+loadOverview().catch(e => fail("stats", e));
+loadSuspects().catch(e => { fail("suspects", e); fail("attention", e); });
 getJSON("/api/incidents")
-  .then(d => { showIncidents(d.items); return d.items; })
-  .catch(e => { fail("incidents", e); return []; })
+  .then(d => { incidents = d.items; showIncidents(); showAttention(); })
+  .catch(e => { fail("incidents", e); })
   .then(loadMap)
   .catch(e => { $("map-status").textContent = `Could not load heatmap: ${e.message}`; });

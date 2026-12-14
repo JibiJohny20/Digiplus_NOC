@@ -86,3 +86,6 @@ HANDOVER_REF = "NOC-2135"
 
 # Data finding: CHARLIE reports PRB as a fraction 0-1, everyone else 0-100
 PRB_SCALE = {"CHARLIE": 100}
+
+# A5: a suspect is "strong" when it carried under 1% of expected traffic
+STRONG_SCORE = 0.99
