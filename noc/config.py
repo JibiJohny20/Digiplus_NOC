@@ -21,7 +21,7 @@ COLUMNS = {
 INTERVAL_SEC = 300
 HOLD_SEC = 2 * 3600 + INTERVAL_SEC   # R2: 2 h lateness plus one interval
 BYTES_PER_GB = 1_000_000_000         # R3
-MIN_DOWN_SLOTS = 2                   # R5
+MIN_DOWN_SLOTS = 3                   # R5, was 2 before the change request
 BATCH_ROWS = 1000
 QUEUE_BATCHES = 8                    # bounded queue = back pressure on the reader
 

@@ -10,9 +10,13 @@ def test_single_down_slot_is_not_an_incident():
     assert list(cell_runs(slots("..x.."))) == []
 
 
+def test_two_down_slots_are_no_longer_enough():
+    assert list(cell_runs(slots(".xx."))) == []
+
+
 def test_missing_row_breaks_a_run():
-    assert list(cell_runs(slots("x x"))) == []
-    assert list(cell_runs(slots("xx xx"))) == [(0, 600), (900, 1500)]
+    assert list(cell_runs(slots("xx x"))) == []
+    assert list(cell_runs(slots("xxx xxx"))) == [(0, 900), (1200, 2100)]
 
 
 def test_overlap_merges_but_touching_does_not():

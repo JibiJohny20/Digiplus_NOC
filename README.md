@@ -2,17 +2,24 @@
 
 # NOC KPI pipeline
 
-Put `kpi_5min.csv`, `cells.csv` and `maintenance.csv` in `data/`. Python 3.11+. The pipeline uses the standard library only; the console and checks need the packages below.
+Put `kpi_5min.csv`, `cells.csv`, `maintenance.csv` and `kpi_late.csv` in `data/`. Python 3.11+.
+The pipeline uses the standard library only; the console and checks need the packages below.
 
     python -m pip install fastapi uvicorn httpx pytest pandas
-    python -m noc.run --data data --workers 4    # writes out/noc.db
-    python -m noc.sleeping out/noc.db data       # run after every noc.run
-    python -m uvicorn noc.api:app                # console at http://127.0.0.1:8000
-    python profile_data.py data                  # profiling (needs pandas)
-    python -m pytest -q                          # needs pytest
-    python answers.py                            # A1-A5 with their queries
-    python crosscheck.py                         # independent pandas check of A1-A4
-    python bench.py                              # fills the rows/sec table below
+    python -m noc.run --data data --workers 4    # 1. load the feed into out/noc.db
+    python -m noc.late --data data               # 2. change request: apply data/kpi_late.csv
+    python -m noc.sleeping out/noc.db data       # 3. sleeping cells
+    python -m uvicorn noc.api:app                # 4. console at http://127.0.0.1:8000
+
+`noc.run` rebuilds the database, so run steps 2 and 3 again after it.
+
+Optional:
+
+    python -m pytest -q                          # tests
+    python profile_data.py data                  # data profiling
+    python answers.py                            # answers with their queries
+    python crosscheck.py                         # pandas check of the feed without late rows
+    python bench.py                              # rows/sec table; rerun steps 1-3 afterwards
 
 ## What is wrong in the dictionary
 CHARLIE reports `prb_util` as a fraction (0-1), not 0-100.
@@ -26,10 +33,16 @@ CHARLIE reports `prb_util` as a fraction (0-1), not 0-100.
 CHARLIE is multiplied by 100 while cleaning (`PRB_SCALE`). This moves mean PRB from 35.34 to 42.14.
 
 ## Findings
-- 278422 rows read, 5456 duplicates removed, 0 late rows dropped, 272966 clean readings.
-- 480 cells x 576 intervals is 276480, so 3514 readings are missing. Missing is not counted as down.
-- Total traffic: 66428.83 GB.
-- Incidents: 18 unplanned, 6 planned.
+| | before the change | after the change |
+|---|---|---|
+| clean readings | 272966 | 273044 |
+| total traffic, GB | 66428.83 | 66435.35 |
+| unplanned incidents | 18 | 16 |
+| planned incidents | 6 | 6 |
+
+- Feed: 278422 rows read, 5456 duplicates removed, 0 rows more than 2 hours late.
+- Late file: 99 rows, 78 filled gaps, 27 cells recalculated.
+- 480 cells x 576 intervals is 276480. Missing readings are not counted as down.
 - Maintenance times are IST, while KPI times are UTC.
 - Sleeping cells on 8 Dec (times UTC), all carrying 0.0% of expected traffic:
 
@@ -42,19 +55,25 @@ CHARLIE is multiplied by 100 while cleaning (`PRB_SCALE`). This moves mean PRB f
 
 The same four are found at thresholds of 2%, 5% and 10% and run lengths of 6, 12 and 24 slots.
 
+## Change request
+- Incidents now need 3 down intervals instead of 2 (`MIN_DOWN_SLOTS` in `noc/config.py`).
+- `noc.late` applies the late rows (R1 still holds) and recalculates only the affected cells.
+- The first version did not store raw counters, so `noc.late` reads the feed once to save them.
+  Later late files are applied without reading the feed again.
+
 ## Design
 1. One parent reads the CSV in arrival order and routes each row by site to a worker.
 2. Bounded queues stop the reader running ahead of the workers.
 3. Each worker removes duplicates, holds rows for late arrivals, then releases them in time order.
 4. Workers turn the running counter into volume; only the parent writes SQLite.
-5. Incidents: 2+ down intervals, merged per site; planned only if fully inside a window.
+5. Incidents: 3+ down intervals, merged per site; planned only if fully inside a window.
 6. Sleeping cells: a separate step comparing day 2 with the day-1 median at the same time.
 7. FastAPI reads the database only; the console is plain HTML, JS and canvas.
 8. Rule numbers and thresholds live in `noc/config.py`.
 
 ## What I cut
 - No login, live refresh, framework or build step.
-- No incremental load: every run rebuilds the database.
+- `noc.run` rebuilds the database each time; only late files are applied incrementally.
 - Sleeping detection needs two days and uses only day 1 as the baseline.
 - The console has no automated tests.
 
